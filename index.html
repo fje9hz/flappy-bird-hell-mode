@@ -1,0 +1,739 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Flappy Bird: HELL MODE</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      background: #000;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      height: 100vh;
+    }
+    canvas {
+      border: 3px solid #ff4400;
+      border-radius: 8px;
+      box-shadow: 0 0 40px rgba(255,68,0,0.6);
+      display: block;
+    }
+  </style>
+</head>
+<body>
+<canvas id="canvas"></canvas>
+<script>
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+const W = canvas.width  = 400;
+const H = canvas.height = 600;
+const GH = 80; // ground height
+
+// ── Audio ──────────────────────────────────────────────────────────────────
+let audioCtx;
+function audio() {
+  if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  return audioCtx;
+}
+function playScreech() {
+  try {
+    const a = audio();
+    const osc = a.createOscillator();
+    const gain = a.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(1400, a.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(80, a.currentTime + 0.6);
+    gain.gain.setValueAtTime(0.5, a.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, a.currentTime + 0.6);
+    osc.connect(gain); gain.connect(a.destination);
+    osc.start(); osc.stop(a.currentTime + 0.6);
+  } catch(e) {}
+}
+function playGunshot() {
+  try {
+    const a = audio();
+    const buf = a.createBuffer(1, Math.floor(a.sampleRate * 0.12), a.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < d.length; i++)
+      d[i] = (Math.random()*2-1) * Math.exp(-i / (a.sampleRate * 0.012));
+    const src = a.createBufferSource();
+    src.buffer = buf;
+    const gain = a.createGain();
+    gain.gain.setValueAtTime(0.28, a.currentTime);
+    src.connect(gain); gain.connect(a.destination);
+    src.start();
+  } catch(e) {}
+}
+function playDeath() {
+  try {
+    const a = audio();
+    const osc = a.createOscillator();
+    const gain = a.createGain();
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(450, a.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(40, a.currentTime + 0.8);
+    gain.gain.setValueAtTime(0.35, a.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, a.currentTime + 0.8);
+    osc.connect(gain); gain.connect(a.destination);
+    osc.start(); osc.stop(a.currentTime + 0.8);
+  } catch(e) {}
+}
+function playFlap() {
+  try {
+    const a = audio();
+    const osc = a.createOscillator();
+    const gain = a.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(600, a.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(300, a.currentTime + 0.08);
+    gain.gain.setValueAtTime(0.12, a.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, a.currentTime + 0.1);
+    osc.connect(gain); gain.connect(a.destination);
+    osc.start(); osc.stop(a.currentTime + 0.1);
+  } catch(e) {}
+}
+
+// ── State ──────────────────────────────────────────────────────────────────
+let state = 'start'; // 'start' | 'playing' | 'dead'
+let score = 0, bestScore = 0, frame = 0;
+let shake = 0;
+let warningAlpha = 0, warningText = '';
+
+// ── Difficulty ─────────────────────────────────────────────────────────────
+const diffSpeed  = () => Math.min(2.6 + score * 0.2,  8.5);
+const diffGap    = () => Math.max(155 - score * 4,   100);
+const diffGunCD  = () => Math.max(210 - score * 9,    55); // frames between shots
+const hellness   = () => Math.min(score / 25, 1);
+
+// ── Bird ───────────────────────────────────────────────────────────────────
+const bird = {
+  x: 80, y: H/2, vy: 0, radius: 16,
+  gravity: 0.48, jumpForce: -8.8,
+  rotation: 0, wingAngle: 0,
+
+  reset() { this.y = H/2; this.vy = 0; this.rotation = 0; },
+  jump()  { this.vy = this.jumpForce; },
+
+  update() {
+    this.vy += this.gravity;
+    this.y  += this.vy;
+    this.rotation  = Math.min(Math.max(this.vy * 3.5, -25), 90);
+    this.wingAngle = Math.sin(frame * 0.28) * 0.6;
+  },
+
+  draw() {
+    ctx.save();
+    ctx.translate(this.x, this.y);
+    ctx.rotate(this.rotation * Math.PI / 180);
+
+    // body
+    ctx.fillStyle = '#FFD700';
+    ctx.beginPath();
+    ctx.ellipse(0, 0, this.radius, this.radius - 2, 0, 0, Math.PI*2);
+    ctx.fill();
+
+    // wing
+    ctx.fillStyle = '#FFA500';
+    ctx.save(); ctx.rotate(this.wingAngle);
+    ctx.beginPath(); ctx.ellipse(-4, 4, 10, 6, -0.4, 0, Math.PI*2); ctx.fill();
+    ctx.restore();
+
+    // eye
+    ctx.fillStyle = '#fff';
+    ctx.beginPath(); ctx.arc(7, -4, 5, 0, Math.PI*2); ctx.fill();
+    ctx.fillStyle = '#222';
+    ctx.beginPath(); ctx.arc(8, -4, 2.5, 0, Math.PI*2); ctx.fill();
+
+    // beak
+    ctx.fillStyle = '#FF8C00';
+    ctx.beginPath(); ctx.moveTo(12,-1); ctx.lineTo(20,0); ctx.lineTo(12,3);
+    ctx.closePath(); ctx.fill();
+
+    ctx.restore();
+  },
+
+  isDead() { return this.y + this.radius > H - GH || this.y - this.radius < 0; }
+};
+
+// ── Pipes ──────────────────────────────────────────────────────────────────
+const PW = 60; // pipe width
+let pipes = [], pipeTimer = 0;
+
+function spawnPipe() {
+  const gap  = diffGap();
+  const minT = 55, maxT = H - GH - gap - 55;
+  const topH = Math.random() * (maxT - minT) + minT;
+  const guns = score >= 3;
+  const side = ['top','bottom','both'][Math.floor(Math.random()*3)];
+  pipes.push({
+    x: W + 10, topH, gap, scored: false,
+    guns, side,
+    gunTimer: Math.random() * diffGunCD()
+  });
+  if (guns && score === 3) showWarning('WARNING: GUNS ACTIVE', 120);
+}
+
+function updatePipes() {
+  const spd = diffSpeed();
+  pipeTimer++;
+  if (pipeTimer >= 90) { spawnPipe(); pipeTimer = 0; }
+
+  pipes.forEach(p => {
+    p.x -= spd;
+    if (p.guns && state === 'playing') {
+      p.gunTimer++;
+      if (p.gunTimer >= diffGunCD()) {
+        p.gunTimer = 0;
+        const capH = 20, botY = p.topH + p.gap;
+        if (p.side === 'top'    || p.side === 'both') fireBullet(p.x + PW/2, p.topH - capH/2);
+        if (p.side === 'bottom' || p.side === 'both') fireBullet(p.x + PW/2, botY  + capH/2);
+      }
+    }
+    if (!p.scored && p.x + PW < bird.x) {
+      p.scored = true; score++;
+      if (score > bestScore) bestScore = score;
+      if (score === 3)  showWarning('GUNS INCOMING!', 100);
+      if (score === 10) showWarning('HELL MODE ENGAGED', 120);
+      if (score === 20) showWarning('YOU CANNOT SURVIVE THIS', 120);
+    }
+  });
+  pipes = pipes.filter(p => p.x + PW > -20);
+}
+
+function drawPipes() {
+  const h = hellness();
+  pipes.forEach(p => {
+    const capH = 20, capW = PW + 10, botY = p.topH + p.gap;
+
+    const g = ctx.createLinearGradient(p.x, 0, p.x + PW, 0);
+    if (h < 0.5) {
+      g.addColorStop(0, '#4caf50'); g.addColorStop(0.4, '#81c784'); g.addColorStop(1, '#2e7d32');
+    } else {
+      const r = Math.round(76 + h*179), gr = Math.round(175 - h*175);
+      g.addColorStop(0, `rgb(${r},${gr},0)`);
+      g.addColorStop(0.4, `rgb(${Math.min(r+40,255)},${Math.max(gr+20,0)},0)`);
+      g.addColorStop(1, `rgb(${Math.max(r-40,0)},0,0)`);
+    }
+
+    ctx.fillStyle = g;
+    ctx.fillRect(p.x, 0, PW, p.topH);
+    ctx.beginPath(); ctx.roundRect(p.x-5, p.topH-capH, capW, capH, [4,4,0,0]); ctx.fill();
+    ctx.fillRect(p.x, botY, PW, H);
+    ctx.beginPath(); ctx.roundRect(p.x-5, botY, capW, capH, [0,0,4,4]); ctx.fill();
+
+    ctx.strokeStyle = h > 0.5 ? '#550000' : '#1b5e20';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(p.x, 0, PW, p.topH);
+    ctx.strokeRect(p.x-5, p.topH-capH, capW, capH);
+    ctx.strokeRect(p.x, botY, PW, H);
+    ctx.strokeRect(p.x-5, botY, capW, capH);
+
+    // fire at gap openings every 3 frames
+    if (state === 'playing' && frame % 3 === 0) {
+      spawnFire(p.x + PW/2, p.topH,  1);  // flame shoots downward into gap
+      spawnFire(p.x + PW/2, botY,   -1);  // flame shoots upward into gap
+    }
+
+    // draw cannons
+    if (p.guns) {
+      if (p.side === 'top'    || p.side === 'both') drawCannon(p.x + PW/2, p.topH - capH/2);
+      if (p.side === 'bottom' || p.side === 'both') drawCannon(p.x + PW/2, botY  + capH/2);
+    }
+  });
+}
+
+function drawCannon(cx, cy) {
+  const dx = bird.x - cx, dy = bird.y - cy;
+  const angle = Math.atan2(dy, dx);
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(angle);
+
+  // base ball
+  ctx.fillStyle = '#444';
+  ctx.beginPath(); ctx.arc(0, 0, 9, 0, Math.PI*2); ctx.fill();
+  ctx.strokeStyle = '#222'; ctx.lineWidth = 1.5; ctx.stroke();
+
+  // barrel
+  const barrelLen = 20;
+  ctx.fillStyle = '#333';
+  ctx.beginPath(); ctx.roundRect(0, -4, barrelLen, 8, 2); ctx.fill();
+  ctx.strokeStyle = '#111'; ctx.lineWidth = 1;
+  ctx.strokeRect(0, -4, barrelLen, 8);
+
+  // highlight stripe
+  ctx.fillStyle = '#555';
+  ctx.fillRect(2, -3, barrelLen - 4, 3);
+
+  // muzzle ring
+  ctx.strokeStyle = '#666'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.arc(barrelLen, 0, 4, 0, Math.PI*2); ctx.stroke();
+
+  ctx.restore();
+}
+
+function checkPipeCollision() {
+  for (const p of pipes) {
+    const bx = bird.x, by = bird.y, br = bird.radius - 3;
+    const inX = bx + br > p.x - 5 && bx - br < p.x + PW + 5;
+    if (inX && (by - br < p.topH || by + br > p.topH + p.gap)) return true;
+  }
+  return false;
+}
+
+// ── Bullets ────────────────────────────────────────────────────────────────
+let bullets = [];
+
+function fireBullet(fx, fy) {
+  const dx = bird.x - fx, dy = bird.y - fy;
+  const dist = Math.sqrt(dx*dx + dy*dy) || 1;
+  const spd  = 4.5 + score * 0.12;
+  bullets.push({ x: fx, y: fy, vx: dx/dist*spd, vy: dy/dist*spd, trail: [], life: 220 });
+  playGunshot();
+}
+
+function updateBullets() {
+  bullets.forEach(b => {
+    b.trail.unshift({ x: b.x, y: b.y });
+    if (b.trail.length > 12) b.trail.pop();
+    b.x += b.vx; b.y += b.vy; b.life--;
+  });
+  bullets = bullets.filter(b => b.life > 0 && b.x > -30 && b.x < W+30 && b.y > -30 && b.y < H+30);
+}
+
+function drawBullets() {
+  bullets.forEach(b => {
+    // trail
+    b.trail.forEach((t, i) => {
+      const a = (1 - i / b.trail.length) * 0.55;
+      const r = (1 - i / b.trail.length) * 5;
+      ctx.globalAlpha = a;
+      ctx.fillStyle = i < 3 ? '#ffcc00' : '#ff5500';
+      ctx.beginPath(); ctx.arc(t.x, t.y, r, 0, Math.PI*2); ctx.fill();
+    });
+    ctx.globalAlpha = 1;
+
+    // core with glow
+    ctx.shadowColor = '#ff4400'; ctx.shadowBlur = 14;
+    ctx.fillStyle = '#fff700';
+    ctx.beginPath(); ctx.arc(b.x, b.y, 5.5, 0, Math.PI*2); ctx.fill();
+    ctx.fillStyle = '#ff2200';
+    ctx.beginPath(); ctx.arc(b.x, b.y, 3,   0, Math.PI*2); ctx.fill();
+    ctx.shadowBlur = 0;
+  });
+  ctx.globalAlpha = 1;
+}
+
+function checkBulletHit() {
+  for (const b of bullets) {
+    const dx = b.x - bird.x, dy = b.y - bird.y;
+    if (Math.sqrt(dx*dx + dy*dy) < bird.radius + 2) return true;
+  }
+  return false;
+}
+
+// ── Fire particles ─────────────────────────────────────────────────────────
+let fires = [];
+
+function spawnFire(x, y, dirY) {
+  for (let i = 0; i < 2; i++) {
+    fires.push({
+      x: x + (Math.random()-0.5) * 22,
+      y,
+      vx: (Math.random()-0.5) * 2.5,
+      vy: dirY * (Math.random() * 3.5 + 1.5),
+      life: 1,
+      size: Math.random() * 11 + 6,
+      decay: 0.034 + Math.random() * 0.04
+    });
+  }
+}
+
+function spawnGroundFire() {
+  const count = 2 + Math.floor(score / 6);
+  for (let i = 0; i < count; i++) {
+    fires.push({
+      x: Math.random() * W,
+      y: H - GH + 2,
+      vx: (Math.random()-0.5) * 2,
+      vy: -(Math.random() * 3.5 + 2),
+      life: 1,
+      size: Math.random() * 15 + 8,
+      decay: 0.028 + Math.random() * 0.038
+    });
+  }
+}
+
+function updateFires() {
+  fires.forEach(f => { f.x += f.vx; f.y += f.vy; f.vy *= 0.97; f.life -= f.decay; });
+  fires = fires.filter(f => f.life > 0);
+}
+
+function drawFires() {
+  ctx.shadowBlur = 10;
+  fires.forEach(f => {
+    const t = 1 - f.life;
+    let color;
+    if      (t < 0.2) color = `rgba(255,240,60,${f.life*0.95})`;
+    else if (t < 0.45) color = `rgba(255,160,0,${f.life*0.9})`;
+    else if (t < 0.7)  color = `rgba(255,55,0,${f.life*0.85})`;
+    else               color = `rgba(140,15,0,${f.life*0.7})`;
+    ctx.shadowColor = '#ff6600';
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(f.x, f.y, f.size * f.life, 0, Math.PI*2);
+    ctx.fill();
+  });
+  ctx.shadowBlur = 0;
+}
+
+// ── Jumpscare ──────────────────────────────────────────────────────────────
+let scare = null;
+let scareCD = 280 + Math.random() * 380;
+
+const scareData = [
+  { emoji: '💀', text: 'YOU WILL DIE' },
+  { emoji: '👹', text: 'PREPARE YOURSELF' },
+  { emoji: '👻', text: 'NO ESCAPE'     },
+  { emoji: '☠️', text: 'GAME OVER SOON' },
+  { emoji: '🔥', text: 'BURN'           },
+];
+
+function maybeJumpscare() {
+  if (state !== 'playing' || scare) return;
+  scareCD--;
+  if (scareCD <= 0) {
+    const d = scareData[Math.floor(Math.random() * scareData.length)];
+    scare = { ...d, alpha: 0, phase: 'in', timer: 0 };
+    scareCD = 260 + Math.random() * 340;
+    shake = 28;
+    playScreech();
+  }
+}
+
+function updateJumpscare() {
+  if (!scare) return;
+  scare.timer++;
+  if (scare.phase === 'in') {
+    scare.alpha = Math.min(scare.alpha + 0.22, 0.9);
+    if (scare.alpha >= 0.9) scare.phase = 'hold';
+  } else if (scare.phase === 'hold') {
+    if (scare.timer >= 20) scare.phase = 'out';
+  } else {
+    scare.alpha -= 0.07;
+    if (scare.alpha <= 0) scare = null;
+  }
+}
+
+function drawJumpscare() {
+  if (!scare) return;
+  // red screen flash
+  ctx.globalAlpha = scare.alpha * 0.72;
+  ctx.fillStyle = '#cc0000';
+  ctx.fillRect(0, 0, W, H);
+
+  // scary emoji — wiggle during hold
+  const wigX = scare.phase === 'hold' ? (Math.random()-0.5)*8 : 0;
+  const wigY = scare.phase === 'hold' ? (Math.random()-0.5)*8 : 0;
+  ctx.globalAlpha = scare.alpha;
+  ctx.font = '170px serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(scare.emoji, W/2 + wigX, H/2 + wigY);
+
+  // text above
+  ctx.font = 'bold 32px Arial';
+  ctx.fillStyle = '#fff';
+  ctx.shadowColor = '#ff0000'; ctx.shadowBlur = 24;
+  ctx.fillText(scare.text, W/2, H/2 - 130);
+  ctx.shadowBlur = 0;
+
+  ctx.globalAlpha = 1;
+  ctx.textBaseline = 'alphabetic';
+}
+
+// ── Screen shake ───────────────────────────────────────────────────────────
+function applyShake() {
+  if (shake <= 0) return;
+  ctx.translate((Math.random()-0.5)*shake, (Math.random()-0.5)*shake);
+  shake *= 0.82;
+  if (shake < 0.4) shake = 0;
+}
+
+// ── Warning banner ─────────────────────────────────────────────────────────
+function showWarning(text, duration) {
+  warningText = text; warningAlpha = 1; warningTimer = duration;
+}
+let warningTimer = 0;
+function updateWarning() {
+  if (warningTimer > 0) { warningTimer--; if (warningTimer <= 30) warningAlpha = warningTimer/30; }
+}
+function drawWarning() {
+  if (warningAlpha <= 0) return;
+  ctx.globalAlpha = warningAlpha;
+  ctx.fillStyle = 'rgba(200,0,0,0.85)';
+  ctx.fillRect(0, H/2 - 26, W, 52);
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 22px Arial'; ctx.textAlign = 'center';
+  ctx.shadowColor = '#ff0000'; ctx.shadowBlur = 12;
+  ctx.fillText('⚠ ' + warningText + ' ⚠', W/2, H/2 + 8);
+  ctx.shadowBlur = 0;
+  ctx.globalAlpha = 1;
+}
+
+// ── Flap particles ─────────────────────────────────────────────────────────
+let flapParts = [];
+function addFlapParts() {
+  for (let i = 0; i < 6; i++) {
+    flapParts.push({
+      x: bird.x - 10, y: bird.y + 10,
+      vx: (Math.random()-0.8)*3,
+      vy: (Math.random()-0.5)*3,
+      life: 1,
+      decay: 0.055 + Math.random()*0.045
+    });
+  }
+}
+function updateFlapParts() {
+  flapParts.forEach(p => { p.x+=p.vx; p.y+=p.vy; p.vy+=0.1; p.life-=p.decay; });
+  flapParts = flapParts.filter(p => p.life > 0);
+}
+function drawFlapParts() {
+  flapParts.forEach(p => {
+    ctx.globalAlpha = p.life * 0.7;
+    ctx.fillStyle = '#aad4f5';
+    ctx.beginPath(); ctx.arc(p.x, p.y, 3*p.life, 0, Math.PI*2); ctx.fill();
+  });
+  ctx.globalAlpha = 1;
+}
+
+// ── Background ─────────────────────────────────────────────────────────────
+let bgX = 0;
+const stars = Array.from({length: 65}, () => ({
+  x: Math.random()*W, y: Math.random()*(H-GH),
+  r: Math.random()*1.5+0.5, a: Math.random()*0.8+0.2
+}));
+const mountains = Array.from({length: 6}, (_, i) => ({
+  x: i*110, h: Math.random()*80+60
+}));
+
+function drawBG() {
+  const h = hellness();
+  const sky = ctx.createLinearGradient(0, 0, 0, H-GH);
+  sky.addColorStop(0,   `rgb(${Math.round(13+h*100)},${Math.round(13-h*13)},13)`);
+  sky.addColorStop(0.6, `rgb(${Math.round(26+h*160)},${Math.round(35-h*35)},${Math.round(126-h*126)})`);
+  sky.addColorStop(1,   `rgb(${Math.round(40+h*110)},${Math.round(53-h*53)},${Math.round(147-h*147)})`);
+  ctx.fillStyle = sky;
+  ctx.fillRect(0, 0, W, H-GH);
+
+  // stars — turn red with hellness
+  stars.forEach(s => {
+    const tw = Math.sin(frame*0.05 + s.x)*0.3+0.7;
+    ctx.globalAlpha = s.a * tw;
+    ctx.fillStyle = h > 0.6 ? `rgba(255,${Math.round(80-h*80)},0,1)` : '#fff';
+    ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, Math.PI*2); ctx.fill();
+  });
+  ctx.globalAlpha = 1;
+
+  // mountains
+  mountains.forEach(m => {
+    const mx = ((m.x - bgX*0.3) % (W+120) + W+120) % (W+120) - 60;
+    const mr = Math.round(26+h*90), mg = Math.round(35-h*35), mb = Math.round(126-h*110);
+    ctx.fillStyle = `rgb(${mr},${mg},${mb})`;
+    ctx.beginPath();
+    ctx.moveTo(mx-60, H-GH);
+    ctx.lineTo(mx,    H-GH-m.h);
+    ctx.lineTo(mx+60, H-GH);
+    ctx.closePath(); ctx.fill();
+  });
+
+  bgX += diffSpeed() * 0.3;
+}
+
+function drawGround() {
+  const h = hellness();
+  const g = ctx.createLinearGradient(0, H-GH, 0, H);
+  if (h < 0.55) {
+    g.addColorStop(0,   '#388e3c');
+    g.addColorStop(0.2, '#2e7d32');
+    g.addColorStop(1,   '#1b5e20');
+  } else {
+    g.addColorStop(0,   `rgb(${Math.round(56+h*100)},0,0)`);
+    g.addColorStop(0.2, `rgb(${Math.round(46+h*80)},0,0)`);
+    g.addColorStop(1,   '#1a0000');
+  }
+  ctx.fillStyle = g;
+  ctx.fillRect(0, H-GH, W, GH);
+
+  ctx.fillStyle = h > 0.55 ? '#cc1100' : '#66bb6a';
+  ctx.fillRect(0, H-GH, W, 8);
+
+  ctx.strokeStyle = h > 0.55 ? '#550000' : '#1b5e20';
+  ctx.lineWidth = 1;
+  for (let i = 0; i < 8; i++) {
+    const lx = ((i*60 - frame*diffSpeed()) % W + W) % W;
+    ctx.beginPath();
+    ctx.moveTo(lx,    H-GH+14);
+    ctx.lineTo(lx+30, H-GH+22);
+    ctx.stroke();
+  }
+}
+
+// ── HUD ────────────────────────────────────────────────────────────────────
+function drawHUD() {
+  ctx.fillStyle = 'rgba(0,0,0,0.35)';
+  ctx.fillRect(W/2-50, 18, 100, 42);
+  ctx.strokeStyle = 'rgba(255,255,255,0.18)'; ctx.lineWidth = 1;
+  ctx.strokeRect(W/2-50, 18, 100, 42);
+
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 28px Arial'; ctx.textAlign = 'center';
+  ctx.shadowColor = '#000'; ctx.shadowBlur = 6;
+  ctx.fillText(score, W/2, 46);
+  ctx.shadowBlur = 0;
+
+  const spd = diffSpeed().toFixed(1);
+  ctx.font = '11px Arial';
+  ctx.fillStyle = diffSpeed() > 5.5 ? '#ff4400' : diffSpeed() > 4 ? '#ffcc00' : '#88ff88';
+  ctx.fillText('SPD ' + spd + 'x', W/2, 58);
+}
+
+// ── Screens ────────────────────────────────────────────────────────────────
+function drawStartScreen() {
+  ctx.fillStyle = 'rgba(0,0,0,0.62)';
+  ctx.fillRect(0, 0, W, H);
+
+  ctx.fillStyle = '#FFD700';
+  ctx.font = 'bold 50px Arial'; ctx.textAlign = 'center';
+  ctx.shadowColor = '#FF8C00'; ctx.shadowBlur = 22;
+  ctx.fillText('FLAPPY BIRD', W/2, H/2-80);
+  ctx.shadowBlur = 0;
+
+  ctx.fillStyle = '#ff3300';
+  ctx.font = 'bold 24px Arial';
+  ctx.shadowColor = '#ff0000'; ctx.shadowBlur = 14;
+  ctx.fillText('HELL MODE 🔥', W/2, H/2-38);
+  ctx.shadowBlur = 0;
+
+  ctx.fillStyle = '#ffaa88'; ctx.font = '13px Arial';
+  ctx.fillText('Dodge pipes  •  Dodge bullets  •  Survive jumpscares', W/2, H/2+4);
+
+  const p = Math.sin(frame*0.08)*0.3+0.7;
+  ctx.globalAlpha = p;
+  ctx.fillStyle = '#fff'; ctx.font = '19px Arial';
+  ctx.fillText('Click or SPACE to start', W/2, H/2+52);
+  ctx.globalAlpha = 1;
+
+  ctx.fillStyle = '#aaa'; ctx.font = '14px Arial';
+  ctx.fillText('Best: ' + bestScore, W/2, H/2+88);
+}
+
+function drawDeadScreen() {
+  ctx.fillStyle = 'rgba(0,0,0,0.65)'; ctx.fillRect(0,0,W,H);
+
+  ctx.fillStyle = 'rgba(255,255,255,0.07)';
+  ctx.beginPath(); ctx.roundRect(W/2-125, H/2-145, 250, 290, 16); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,68,0,0.4)'; ctx.lineWidth = 2; ctx.stroke();
+
+  ctx.fillStyle = '#e94560'; ctx.font = 'bold 42px Arial'; ctx.textAlign = 'center';
+  ctx.shadowColor = '#ff0000'; ctx.shadowBlur = 18;
+  ctx.fillText('GAME OVER', W/2, H/2-88);
+  ctx.shadowBlur = 0;
+
+  ctx.fillStyle = '#fff'; ctx.font = '20px Arial';
+  ctx.fillText('Score: ' + score, W/2, H/2-38);
+  ctx.fillStyle = '#FFD700';
+  ctx.fillText('Best: ' + bestScore, W/2, H/2+2);
+
+  const medal = score>=30?'🥇':score>=20?'🥈':score>=10?'🥉':'💀';
+  ctx.font = '38px serif'; ctx.fillText(medal, W/2, H/2+54);
+
+  const p = Math.sin(frame*0.1)*0.3+0.7;
+  ctx.globalAlpha = p;
+  ctx.fillStyle = '#fff'; ctx.font = '15px Arial';
+  ctx.fillText('Click or SPACE to try again', W/2, H/2+112);
+  ctx.globalAlpha = 1;
+}
+
+// ── Input ──────────────────────────────────────────────────────────────────
+function handleInput() {
+  if (state === 'start') {
+    state = 'playing';
+    bird.reset();
+    pipes = []; bullets = []; fires = []; flapParts = [];
+    score = 0; pipeTimer = 0; frame = 0; shake = 0;
+    warningAlpha = 0; warningTimer = 0;
+    scareCD = 280 + Math.random() * 380;
+    scare = null;
+  } else if (state === 'playing') {
+    bird.jump();
+    addFlapParts();
+    playFlap();
+  } else if (state === 'dead') {
+    state = 'start';
+  }
+}
+
+canvas.addEventListener('click', handleInput);
+document.addEventListener('keydown', e => {
+  if (e.code === 'Space' || e.code === 'ArrowUp') { e.preventDefault(); handleInput(); }
+});
+
+// ── Main loop ──────────────────────────────────────────────────────────────
+function loop() {
+  ctx.save();
+  ctx.clearRect(0, 0, W, H);
+  applyShake();
+
+  drawBG();
+  drawFires();
+  drawPipes();
+  drawGround();
+  drawFlapParts();
+  drawBullets();
+
+  if (state === 'playing') {
+    bird.update();
+    updatePipes();
+    updateFires();
+    updateBullets();
+    updateFlapParts();
+    updateWarning();
+    maybeJumpscare();
+    updateJumpscare();
+
+    if (frame % 6 === 0) spawnGroundFire();
+
+    if (checkPipeCollision() || bird.isDead() || checkBulletHit()) {
+      state = 'dead';
+      shake = 18;
+      playDeath();
+    }
+
+    bird.draw();
+    drawHUD();
+    drawWarning();
+    frame++;
+  } else if (state === 'start') {
+    bird.draw();
+    drawStartScreen();
+    frame++;
+  } else {
+    bird.draw();
+    drawDeadScreen();
+    updateJumpscare();
+    frame++;
+  }
+
+  // jumpscare drawn last — on top of everything including the dead screen
+  drawJumpscare();
+
+  ctx.restore();
+  requestAnimationFrame(loop);
+}
+
+loop();
+</script>
+</body>
+</html>
